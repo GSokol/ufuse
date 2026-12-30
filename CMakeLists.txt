@@ -27,6 +27,7 @@ add_library(ufuse
     src/lowlevel_ops.cpp
     src/reply.cpp
     src/session.cpp
+    src/set_attr.cpp
     src/version.cpp
 )
 add_library(ufuse::ufuse ALIAS ufuse)
@@ -44,14 +45,17 @@ if(UFUSE_BUILD_TESTS)
         tests/unit/file_system_base_test.cpp
         tests/unit/inode_table_test.cpp
         tests/unit/reply_test.cpp
+        tests/unit/set_attr_test.cpp
         tests/unit/smoke_test.cpp
     )
     # The internal headers, to test what has no public interface.
     target_include_directories(ufuse-unittest PRIVATE src)
-    target_link_libraries(ufuse-unittest PRIVATE ufuse::ufuse userver::utest)
+    target_compile_definitions(ufuse-unittest PRIVATE "FUSE_USE_VERSION=FUSE_MAKE_VERSION(3,18)")
+    target_link_libraries(ufuse-unittest PRIVATE ufuse::ufuse userver::utest PkgConfig::FUSE3)
     add_google_tests(ufuse-unittest)
 endif()
 
 if(PROJECT_IS_TOP_LEVEL)
     add_subdirectory(examples/hello)
+    add_subdirectory(examples/memfs)
 endif()

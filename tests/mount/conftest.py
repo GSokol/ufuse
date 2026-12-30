@@ -1,4 +1,4 @@
-"""Runs ufuse-hello on a temporary directory. The preset to test comes from UFUSE_PRESET."""
+"""Runs ufuse-hello or ufuse-memfs on a temporary directory. The preset to test comes from UFUSE_PRESET."""
 
 import os
 import pathlib
@@ -11,7 +11,9 @@ import time
 import pytest
 
 PRESET = os.environ.get('UFUSE_PRESET', 'debug')
-BINARY = pathlib.Path(os.environ.get('UFUSE_BUILD_ROOT', '/home/dev/build')) / PRESET / 'examples/hello/ufuse-hello'
+BUILD = pathlib.Path(os.environ.get('UFUSE_BUILD_ROOT', '/home/dev/build')) / PRESET
+BINARY = BUILD / 'examples/hello/ufuse-hello'
+MEMFS = BUILD / 'examples/memfs/ufuse-memfs'
 SUPPRESSIONS = pathlib.Path(__file__).resolve().parent.parent / 'tsan.suppressions.txt'
 ENV = {**os.environ, 'TSAN_OPTIONS': f'suppressions={SUPPRESSIONS}'}
 # userver catching a child of libfuse, and sanitizer reports. The colon matters: userver logs "Thread Sanitizer".
@@ -21,10 +23,10 @@ FORBIDDEN = ("Don't use 'system'", 'Sanitizer:', 'runtime error:')
 
 
 class Daemon:
-    def __init__(self, arguments):
+    def __init__(self, arguments, binary):
         self.mountpoint = pathlib.Path(tempfile.mkdtemp())
         self.log = tempfile.TemporaryFile(mode='w+')
-        self.process = subprocess.Popen([BINARY, *arguments, self.mountpoint], stderr=self.log, env=ENV)
+        self.process = subprocess.Popen([binary, *arguments, self.mountpoint], stderr=self.log, env=ENV)
         self.watchdog = threading.Timer(WATCHDOG_SECONDS, self.process.kill)
         self.watchdog.daemon = True
         self.watchdog.start()
@@ -32,7 +34,7 @@ class Daemon:
         while not os.path.ismount(self.mountpoint):
             if self.process.poll() is not None or time.monotonic() > deadline:
                 self.process.kill()
-                raise RuntimeError(f'ufuse-hello did not mount:\n{self.output()}')
+                raise RuntimeError(f'{binary.name} did not mount:\n{self.output()}')
             time.sleep(0.01)
 
     def output(self):
@@ -62,8 +64,8 @@ class Daemon:
 def start():
     daemons = []
 
-    def make(*arguments):
-        daemons.append(Daemon(arguments))
+    def make(*arguments, binary=BINARY):
+        daemons.append(Daemon(arguments, binary))
         return daemons[-1]
 
     yield make
@@ -74,3 +76,8 @@ def start():
 @pytest.fixture
 def hello(start):
     return start()
+
+
+@pytest.fixture
+def memfs(start):
+    return start(binary=MEMFS)

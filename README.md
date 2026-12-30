@@ -3,12 +3,14 @@
 A [userver](https://userver.tech) library that serves a Linux FUSE filesystem, with each request handled by its own
 coroutine, on top of libfuse's low-level API. Handlers read like blocking code and suspend instead of holding a thread.
 
-Early development. Read-only operations work. There is no userver component, metrics or write support yet.
+Early development. File and directory operations work, both reading and changing. There is no userver component or
+metrics yet, and no xattrs, locks, mknod or fallocate.
 
 ## Using it
 
 Subclass `ufuse::FileSystemBase`, override the operations you support and serve it with `ufuse::Session`;
-[`examples/hello`](examples/hello/main.cpp) is a complete program.
+[`examples/hello`](examples/hello/main.cpp) is a complete read-only program,
+[`examples/memfs`](examples/memfs/main.cpp) a read-write one.
 
 Whoever starts the userver engine **must disable its default ev loop**:
 
@@ -28,6 +30,11 @@ Behaviour worth knowing:
   cancellation delays it; there is no grace period yet.
 - When `max_pending` requests are queued, no more are read, so interrupts wait too until a slot frees.
 - `Forget` runs on the reader and must not suspend.
+- Sessions are read-only unless `SessionConfig::read_only` is false.
+- `Flush` runs on every `close()` and can report an error to the caller; `Release` cannot.
+- `Session::Stop` can leave handles unreleased, so do not commit data only in `Release`.
+- A filesystem without `FSync` or `FSyncDir` makes `fsync()` succeed without doing anything.
+- `open()` with `O_TRUNC` arrives as `SetAttr` with a size of 0.
 - Code in the daemon must not access its own mountpoint.
 
 ## Development
@@ -39,6 +46,7 @@ dev container; the first build downloads and compiles userver.
 make build        # build the library, the example and unit tests
 make test         # run unit tests
 make mount-test   # run tests against a real kernel mount
+make format-check # check formatting; `make format` fixes it
 make shell        # shell inside the container
 ```
 
@@ -50,6 +58,8 @@ mkdir /tmp/mnt
 cat /tmp/mnt/hello /tmp/mnt/slow/anything
 kill %1
 ```
+
+`ufuse-memfs`, in `examples/memfs`, takes the same arguments and keeps files in memory.
 
 Presets: `debug` (default, ASan and UBSan), `release`, `tsan`, `clang-debug`, e.g. `make test PRESET=tsan`.
 `tsan` builds with Clang, because userver does not detect TSan under GCC 13; it cannot test coroutines moving between

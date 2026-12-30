@@ -35,3 +35,22 @@ TEST(FileSystemBase, DefaultStatFsSucceeds) {
     EXPECT_EQ(stats->f_bsize, 512U);
     EXPECT_EQ(stats->f_namemax, 255U);
 }
+
+TEST(FileSystemBase, DefaultsForChangesReportNotImplemented) {
+    ufuse::FileSystemBase fs;
+    const ufuse::Context context{};
+    const ufuse::Ino ino{2};
+    const ufuse::Fh fh{};
+    EXPECT_EQ(Error(fs.SetAttr(context, ino, {}, std::nullopt)), ENOSYS);
+    EXPECT_EQ(Error(fs.Create(context, ino, "x", 0644, 0)), ENOSYS);
+    EXPECT_EQ(Error(fs.Write(context, ino, fh, "data", 0)), ENOSYS);
+    EXPECT_EQ(Error(fs.Flush(context, ino, fh)), ENOSYS);
+    EXPECT_EQ(Error(fs.FSync(context, ino, fh, false)), ENOSYS);
+    EXPECT_EQ(Error(fs.FSyncDir(context, ino, fh, false)), ENOSYS);
+    EXPECT_EQ(Error(fs.MkDir(context, ino, "x", 0755)), ENOSYS);
+    EXPECT_EQ(Error(fs.SymLink(context, ino, "x", "target")), ENOSYS);
+    EXPECT_EQ(Error(fs.Link(context, ino, ino, "x")), ENOSYS);
+    EXPECT_EQ(Error(fs.Unlink(context, ino, "x")), ENOSYS);
+    EXPECT_EQ(Error(fs.RmDir(context, ino, "x")), ENOSYS);
+    EXPECT_EQ(Error(fs.Rename(context, ino, "x", ino, "y", 0)), ENOSYS);
+}

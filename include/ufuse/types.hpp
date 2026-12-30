@@ -5,7 +5,9 @@
 
 #include <chrono>
 #include <cstdint>
+#include <optional>
 #include <string>
+#include <variant>
 
 namespace ufuse {
 
@@ -43,6 +45,28 @@ struct OpenResult {
     bool direct_io = false;
     /// Keep cached data from earlier opens.
     bool keep_cache = false;
+};
+
+/// Set a timestamp to the current time.
+struct TimeNow {};
+
+using TimeChange = std::variant<TimeNow, timespec>;
+
+/// What SetAttr changes. Empty fields stay as they are.
+struct SetAttrRequest {
+    std::optional<mode_t> mode;
+    std::optional<uid_t> uid;
+    std::optional<gid_t> gid;
+    /// Truncate or extend, also how open(2) with O_TRUNC arrives.
+    std::optional<off_t> size;
+    std::optional<TimeChange> atime;
+    std::optional<TimeChange> mtime;
+    std::optional<timespec> ctime;
+};
+
+struct CreateResult {
+    Entry entry;
+    OpenResult open;
 };
 
 /// Data returned by Read.

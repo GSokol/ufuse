@@ -7,14 +7,11 @@
 //   /hide-hello, /hide-slow
 //               never exist, but looking one up removes hello or slow/
 
-#include <sys/signalfd.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
 #include <atomic>
-#include <charconv>
 #include <chrono>
-#include <csignal>
 #include <cstdio>
 #include <mutex>
 #include <optional>
@@ -23,15 +20,15 @@
 #include <string_view>
 #include <unordered_set>
 
-#include <userver/engine/run_standalone.hpp>
 #include <userver/engine/sleep.hpp>
 #include <userver/engine/task/cancel.hpp>
 #include <userver/engine/task/current_task.hpp>
 #include <userver/logging/log.hpp>
-#include <userver/logging/logger.hpp>
 
+#include <ufuse/file_system_base.hpp>
 #include <ufuse/inode_table.hpp>
-#include <ufuse/session.hpp>
+
+#include "../common/daemon.hpp"
 
 namespace {
 
@@ -63,8 +60,9 @@ public:
         if (parent == ufuse::kRootIno) {
             hello_hidden_ = hello_hidden_ || name == "hide-hello";
             slow_hidden_ = slow_hidden_ || name == "hide-slow";
-            const bool exists = (name == "hello" && !hello_hidden_) || (name == "slow" && !slow_hidden_) ||
-                                name == "hang" || name == "throw";
+            const bool exists =
+                (name == "hello" && !hello_hidden_) || (name == "slow" && !slow_hidden_) || name == "hang" ||
+                name == "throw";
             if (!exists) {
                 return Error(ENOENT);
             }
@@ -100,8 +98,13 @@ public:
 
     void Release(const ufuse::Context&, ufuse::Ino, ufuse::Fh fh) noexcept override { DropHandle(fh); }
 
-    ufuse::Result<ufuse::Buffer> Read(const ufuse::Context&, ufuse::Ino ino, ufuse::Fh fh, off_t offset, std::size_t size)
-        override {
+    ufuse::Result<ufuse::Buffer> Read(
+        const ufuse::Context&,
+        ufuse::Ino ino,
+        ufuse::Fh fh,
+        off_t offset,
+        std::size_t size
+    ) override {
         if (!IsOpen(fh)) {
             return Error(EBADF);
         }
@@ -170,13 +173,7 @@ public:
             stats_.migrations.load()
         );
         const std::lock_guard lock{handles_mutex_};
-        std::fprintf(
-            stderr,
-            "hello: inodes=%zu opened=%zu unreleased=%zu\n",
-            inodes_.Size(),
-            opened_,
-            handles_.size()
-        );
+        std::fprintf(stderr, "hello: inodes=%zu opened=%zu unreleased=%zu\n", inodes_.Size(), opened_, handles_.size());
     }
 
 private:
@@ -244,122 +241,6 @@ private:
     std::size_t opened_ = 0;
 };
 
-struct Options {
-    ufuse::SessionConfig session;
-    std::size_t threads = 2;
-    std::chrono::milliseconds entry_timeout = std::chrono::seconds{1};
-};
-
-constexpr const char* kUsage =
-    "usage: ufuse-hello [--threads N] [--max-in-flight N] [--max-pending N] [--request-timeout N(ms|s)]\n"
-    "                   [--entry-timeout N(ms|s)] MOUNTPOINT\n";
-
-/// A number followed by `unit`, such as "5s".
-std::optional<std::size_t> ParseNumber(std::string_view text, std::string_view unit = "") {
-    std::size_t value = 0;
-    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
-    if (error != std::errc{} || std::string_view{end, text.data() + text.size()} != unit) {
-        return std::nullopt;
-    }
-    return value;
-}
-
-std::optional<std::chrono::milliseconds> ParseDuration(std::string_view text) {
-    if (const auto ms = ParseNumber(text, "ms")) {
-        return std::chrono::milliseconds{*ms};
-    }
-    if (const auto s = ParseNumber(text, "s")) {
-        return std::chrono::seconds{*s};
-    }
-    return std::nullopt;
-}
-
-std::optional<Options> ParseOptions(int argc, char** argv) {
-    Options options;
-    for (int i = 1; i < argc; ++i) {
-        const std::string_view arg{argv[i]};
-        if (!arg.starts_with("--")) {
-            options.session.mountpoint = arg;
-            continue;
-        }
-        if (++i == argc) {
-            return std::nullopt;
-        }
-        const std::string_view value{argv[i]};
-        if (arg == "--request-timeout" || arg == "--entry-timeout") {
-            const auto duration = ParseDuration(value);
-            if (!duration) {
-                return std::nullopt;
-            }
-            (arg == "--request-timeout" ? options.session.request_timeout : options.entry_timeout) = *duration;
-            continue;
-        }
-        const auto number = ParseNumber(value);
-        if (!number) {
-            return std::nullopt;
-        }
-        if (arg == "--threads" && *number > 0) {
-            options.threads = *number;
-        } else if (arg == "--max-in-flight") {
-            options.session.max_in_flight = *number;
-        } else if (arg == "--max-pending") {
-            options.session.max_pending = *number;
-        } else {
-            return std::nullopt;
-        }
-    }
-    if (options.session.mountpoint.empty()) {
-        return std::nullopt;
-    }
-    return options;
-}
-
 }  // namespace
 
-int main(int argc, char** argv) {
-    const auto options = ParseOptions(argc, argv);
-    if (!options) {
-        std::fputs(kUsage, stderr);
-        return 2;
-    }
-
-    // Blocked before any thread exists, so that they arrive only through the signalfd.
-    sigset_t signals;
-    sigemptyset(&signals);
-    sigaddset(&signals, SIGINT);
-    sigaddset(&signals, SIGTERM);
-    pthread_sigmask(SIG_BLOCK, &signals, nullptr);
-    const int signal_fd = ::signalfd(-1, &signals, SFD_CLOEXEC | SFD_NONBLOCK);
-
-    // Without a logger userver discards its messages, including handler failures.
-    const userver::logging::DefaultLoggerGuard logger{userver::logging::MakeStderrLogger(
-        "default",
-        userver::logging::Format::kTskv,
-        userver::logging::Level::kWarning
-    )};
-
-    // See ufuse::Session: libfuse starts fusermount3, which userver's default ev loop would reap.
-    engine::TaskProcessorPoolsConfig pools;
-    pools.ev_default_loop_disabled = true;
-
-    int result = 0;
-    engine::RunStandalone(options->threads, pools, [&] {
-        try {
-            HelloFs fs{options->entry_timeout};
-            ufuse::Session session{options->session, fs, engine::current_task::GetBlockingTaskProcessor()};
-            session.Start();
-            signalfd_siginfo info{};
-            while (!session.WaitExited(engine::Deadline::FromDuration(50ms)) &&
-                   ::read(signal_fd, &info, sizeof(info)) != sizeof(info))
-            {
-            }
-            session.Stop();
-            fs.PrintStats();
-        } catch (const std::exception& error) {
-            std::fprintf(stderr, "%s\n", error.what());
-            result = 1;
-        }
-    });
-    ::close(signal_fd);
-    return result;
-}
+int main(int argc, char** argv) { return example::Main<HelloFs>("ufuse-hello", argc, argv); }

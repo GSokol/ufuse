@@ -38,4 +38,36 @@ Result<DirPage> FileSystemBase::ReadDir(const Context&, Ino, Fh, off_t, std::siz
 
 void FileSystemBase::ReleaseDir(const Context&, Ino, Fh) noexcept {}
 
+Result<Attr> FileSystemBase::SetAttr(const Context&, Ino, const SetAttrRequest&, std::optional<Fh>) {
+    return NotImplemented();
+}
+
+Result<CreateResult> FileSystemBase::Create(const Context&, Ino, std::string_view, mode_t, int) {
+    return NotImplemented();
+}
+
+Result<std::size_t> FileSystemBase::Write(const Context&, Ino, Fh, std::string_view, off_t) { return NotImplemented(); }
+
+Result<void> FileSystemBase::Flush(const Context&, Ino, Fh) { return NotImplemented(); }
+
+Result<void> FileSystemBase::FSync(const Context&, Ino, Fh, bool) { return NotImplemented(); }
+
+Result<void> FileSystemBase::FSyncDir(const Context&, Ino, Fh, bool) { return NotImplemented(); }
+
+Result<Entry> FileSystemBase::MkDir(const Context&, Ino, std::string_view, mode_t) { return NotImplemented(); }
+
+Result<Entry> FileSystemBase::SymLink(const Context&, Ino, std::string_view, std::string_view) {
+    return NotImplemented();
+}
+
+Result<Entry> FileSystemBase::Link(const Context&, Ino, Ino, std::string_view) { return NotImplemented(); }
+
+Result<void> FileSystemBase::Unlink(const Context&, Ino, std::string_view) { return NotImplemented(); }
+
+Result<void> FileSystemBase::RmDir(const Context&, Ino, std::string_view) { return NotImplemented(); }
+
+Result<void> FileSystemBase::Rename(const Context&, Ino, std::string_view, Ino, std::string_view, unsigned) {
+    return NotImplemented();
+}
+
 }  // namespace ufuse

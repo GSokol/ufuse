@@ -7,6 +7,7 @@
 #include <userver/logging/log.hpp>
 
 #include "reply.hpp"
+#include "set_attr.hpp"
 
 namespace ufuse::impl {
 
@@ -28,7 +29,7 @@ void OnInterrupt(fuse_req_t, void* data) {
     state.token.RequestCancel();
 }
 
-/// Runs `handler`, then `reply` with its value, or sends its error.
+/// Runs `handler`, then `reply` with its value, or sends its error. A handler without a value needs no `reply`.
 template <typename Handler, typename Reply>
 void Handle(fuse_req_t req, std::string_view operation, Handler&& handler, Reply&& reply) {
     auto& ops = Ops(req);
@@ -41,11 +42,50 @@ void Handle(fuse_req_t req, std::string_view operation, Handler&& handler, Reply
     // Before replying, which frees the request. No callback is running once this returns.
     fuse_req_interrupt_func(req, nullptr, nullptr);
 
-    if (result) {
-        reply(ops.fs, context, *result);
-    } else {
+    if (!result) {
         fuse_reply_err(req, result.error().value);
+    } else if constexpr (std::is_void_v<typename std::remove_cvref_t<decltype(result)>::value_type>) {
+        reply();
+    } else {
+        reply(ops.fs, context, *result);
     }
+}
+
+/// For operations that succeed without data.
+auto ReplyOk(fuse_req_t req) {
+    return [req] { fuse_reply_err(req, 0); };
+}
+
+fuse_entry_param ToEntryParam(const Entry& entry) {
+    fuse_entry_param param{};
+    param.ino = static_cast<fuse_ino_t>(entry.ino);
+    param.generation = entry.generation;
+    param.attr = entry.attr.st;
+    param.attr_timeout = entry.attr.timeout.count();
+    param.entry_timeout = entry.entry_timeout.count();
+    return param;
+}
+
+auto ReplyEntry(fuse_req_t req) {
+    return [req](FileSystemBase& fs, const Context&, const Entry& entry) {
+        const auto param = ToEntryParam(entry);
+        // The kernel dropped the request, so it holds no reference.
+        if (fuse_reply_entry(req, &param) == -ENOENT && param.ino != 0) {
+            fs.Forget(entry.ino, 1);
+        }
+    };
+}
+
+auto ReplyAttr(fuse_req_t req) {
+    return [req](FileSystemBase&, const Context&, const Attr& attr) {
+        fuse_reply_attr(req, &attr.st, attr.timeout.count());
+    };
+}
+
+void SetOpenResult(fuse_file_info& info, const OpenResult& opened) {
+    info.fh = static_cast<std::uint64_t>(opened.fh);
+    info.direct_io = opened.direct_io;
+    info.keep_cache = opened.keep_cache;
 }
 
 Ino ToIno(fuse_ino_t ino) { return Ino{ino}; }
@@ -63,6 +103,8 @@ void Init(void* userdata, fuse_conn_info* conn) {
     fuse_unset_feature_flag(conn, FUSE_CAP_SPLICE_READ);
     fuse_unset_feature_flag(conn, FUSE_CAP_SPLICE_WRITE);
     fuse_unset_feature_flag(conn, FUSE_CAP_SPLICE_MOVE);
+    // open(2) with O_TRUNC then truncates through SetAttr, so filesystems have one way to truncate.
+    fuse_unset_feature_flag(conn, FUSE_CAP_ATOMIC_O_TRUNC);
     // Sets the size of request buffers. libfuse caps a value above the current buffer size.
     conn->max_write = static_cast<unsigned>(std::min<std::size_t>(conn->max_write, ops.max_write));
     conn->max_background = ops.max_background;
@@ -73,18 +115,7 @@ void Lookup(fuse_req_t req, fuse_ino_t parent, const char* name) {
         req,
         "lookup",
         [&](FileSystemBase& fs, const Context& context) { return fs.Lookup(context, ToIno(parent), name); },
-        [req](FileSystemBase& fs, const Context&, const Entry& entry) {
-            fuse_entry_param param{};
-            param.ino = static_cast<fuse_ino_t>(entry.ino);
-            param.generation = entry.generation;
-            param.attr = entry.attr.st;
-            param.attr_timeout = entry.attr.timeout.count();
-            param.entry_timeout = entry.entry_timeout.count();
-            // The kernel dropped the request, so it holds no reference.
-            if (fuse_reply_entry(req, &param) == -ENOENT && param.ino != 0) {
-                fs.Forget(entry.ino, 1);
-            }
-        }
+        ReplyEntry(req)
     );
 }
 
@@ -106,9 +137,18 @@ void GetAttr(fuse_req_t req, fuse_ino_t ino, fuse_file_info* info) {
         req,
         "getattr",
         [&](FileSystemBase& fs, const Context& context) { return fs.GetAttr(context, ToIno(ino), fh); },
-        [req](FileSystemBase&, const Context&, const Attr& attr) {
-            fuse_reply_attr(req, &attr.st, attr.timeout.count());
-        }
+        ReplyAttr(req)
+    );
+}
+
+void SetAttr(fuse_req_t req, fuse_ino_t ino, struct stat* attr, int to_set, fuse_file_info* info) {
+    const auto fh = info ? std::optional{ToFh(info)} : std::nullopt;
+    const auto changes = MakeSetAttrRequest(*attr, to_set);
+    Handle(
+        req,
+        "setattr",
+        [&](FileSystemBase& fs, const Context& context) { return fs.SetAttr(context, ToIno(ino), changes, fh); },
+        ReplyAttr(req)
     );
 }
 
@@ -136,9 +176,7 @@ void Open(fuse_req_t req, fuse_ino_t ino, fuse_file_info* info) {
         "open",
         [&](FileSystemBase& fs, const Context& context) { return fs.Open(context, ToIno(ino), info->flags); },
         [&](FileSystemBase& fs, const Context& context, const OpenResult& opened) {
-            info->fh = static_cast<std::uint64_t>(opened.fh);
-            info->direct_io = opened.direct_io;
-            info->keep_cache = opened.keep_cache;
+            SetOpenResult(*info, opened);
             // The kernel dropped the request, so it will not release the handle.
             if (fuse_reply_open(req, info) == -ENOENT) {
                 fs.Release(context, ToIno(ino), opened.fh);
@@ -208,6 +246,140 @@ void ReleaseDir(fuse_req_t req, fuse_ino_t ino, fuse_file_info* info) {
     fuse_reply_err(req, 0);
 }
 
+void Create(fuse_req_t req, fuse_ino_t parent, const char* name, mode_t mode, fuse_file_info* info) {
+    Handle(
+        req,
+        "create",
+        [&](FileSystemBase& fs, const Context& context) {
+            return fs.Create(context, ToIno(parent), name, mode, info->flags);
+        },
+        [&](FileSystemBase& fs, const Context& context, const CreateResult& created) {
+            const auto param = ToEntryParam(created.entry);
+            SetOpenResult(*info, created.open);
+            // The kernel dropped the request, so it will neither release the handle nor forget the inode.
+            if (fuse_reply_create(req, &param, info) == -ENOENT) {
+                fs.Release(context, created.entry.ino, created.open.fh);
+                fs.Forget(created.entry.ino, 1);
+            }
+        }
+    );
+}
+
+// write rather than write_buf, so that libfuse hands over the request buffer without copying.
+void Write(fuse_req_t req, fuse_ino_t ino, const char* data, std::size_t size, off_t offset, fuse_file_info* info) {
+    Handle(
+        req,
+        "write",
+        [&](FileSystemBase& fs, const Context& context) {
+            return fs.Write(context, ToIno(ino), ToFh(info), std::string_view{data, size}, offset);
+        },
+        [&](FileSystemBase&, const Context&, std::size_t written) {
+            if (written > size) {
+                LOG_ERROR() << "fuse write handler reported " << written << " bytes of " << size;
+                fuse_reply_err(req, EIO);
+                return;
+            }
+            fuse_reply_write(req, written);
+        }
+    );
+}
+
+void Flush(fuse_req_t req, fuse_ino_t ino, fuse_file_info* info) {
+    Handle(
+        req,
+        "flush",
+        [&](FileSystemBase& fs, const Context& context) { return fs.Flush(context, ToIno(ino), ToFh(info)); },
+        ReplyOk(req)
+    );
+}
+
+void FSync(fuse_req_t req, fuse_ino_t ino, int data_only, fuse_file_info* info) {
+    Handle(
+        req,
+        "fsync",
+        [&](FileSystemBase& fs, const Context& context) {
+            return fs.FSync(context, ToIno(ino), ToFh(info), data_only != 0);
+        },
+        ReplyOk(req)
+    );
+}
+
+void FSyncDir(fuse_req_t req, fuse_ino_t ino, int data_only, fuse_file_info* info) {
+    Handle(
+        req,
+        "fsyncdir",
+        [&](FileSystemBase& fs, const Context& context) {
+            return fs.FSyncDir(context, ToIno(ino), ToFh(info), data_only != 0);
+        },
+        ReplyOk(req)
+    );
+}
+
+void MkDir(fuse_req_t req, fuse_ino_t parent, const char* name, mode_t mode) {
+    Handle(
+        req,
+        "mkdir",
+        [&](FileSystemBase& fs, const Context& context) { return fs.MkDir(context, ToIno(parent), name, mode); },
+        ReplyEntry(req)
+    );
+}
+
+void SymLink(fuse_req_t req, const char* target, fuse_ino_t parent, const char* name) {
+    Handle(
+        req,
+        "symlink",
+        [&](FileSystemBase& fs, const Context& context) { return fs.SymLink(context, ToIno(parent), name, target); },
+        ReplyEntry(req)
+    );
+}
+
+void Link(fuse_req_t req, fuse_ino_t ino, fuse_ino_t new_parent, const char* new_name) {
+    Handle(
+        req,
+        "link",
+        [&](FileSystemBase& fs, const Context& context) {
+            return fs.Link(context, ToIno(ino), ToIno(new_parent), new_name);
+        },
+        ReplyEntry(req)
+    );
+}
+
+void Unlink(fuse_req_t req, fuse_ino_t parent, const char* name) {
+    Handle(
+        req,
+        "unlink",
+        [&](FileSystemBase& fs, const Context& context) { return fs.Unlink(context, ToIno(parent), name); },
+        ReplyOk(req)
+    );
+}
+
+void RmDir(fuse_req_t req, fuse_ino_t parent, const char* name) {
+    Handle(
+        req,
+        "rmdir",
+        [&](FileSystemBase& fs, const Context& context) { return fs.RmDir(context, ToIno(parent), name); },
+        ReplyOk(req)
+    );
+}
+
+void Rename(
+    fuse_req_t req,
+    fuse_ino_t parent,
+    const char* name,
+    fuse_ino_t new_parent,
+    const char* new_name,
+    unsigned flags
+) {
+    Handle(
+        req,
+        "rename",
+        [&](FileSystemBase& fs, const Context& context) {
+            return fs.Rename(context, ToIno(parent), name, ToIno(new_parent), new_name, flags);
+        },
+        ReplyOk(req)
+    );
+}
+
 fuse_lowlevel_ops MakeOps() noexcept {
     fuse_lowlevel_ops ops{};
     ops.init = &Init;
@@ -223,6 +395,18 @@ fuse_lowlevel_ops MakeOps() noexcept {
     ops.opendir = &OpenDir;
     ops.readdir = &ReadDir;
     ops.releasedir = &ReleaseDir;
+    ops.setattr = &SetAttr;
+    ops.create = &Create;
+    ops.write = &Write;
+    ops.flush = &Flush;
+    ops.fsync = &FSync;
+    ops.fsyncdir = &FSyncDir;
+    ops.mkdir = &MkDir;
+    ops.symlink = &SymLink;
+    ops.link = &Link;
+    ops.unlink = &Unlink;
+    ops.rmdir = &RmDir;
+    ops.rename = &Rename;
     return ops;
 }
 

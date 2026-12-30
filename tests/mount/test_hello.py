@@ -257,6 +257,12 @@ def stop_during_reads(daemon, count):
     return results
 
 
+def test_read_only_mount_rejects_changes(hello):
+    assert errno_of(lambda: (hello.mountpoint / 'new').write_bytes(b'x')) == errno.EROFS
+    assert errno_of(lambda: os.mkdir(hello.mountpoint / 'new')) == errno.EROFS
+    assert errno_of(lambda: os.unlink(hello.mountpoint / 'hello')) == errno.EROFS
+
+
 def test_sigterm_answers_running_requests(hello):
     results = stop_during_reads(hello, 50)
     assert results == [f'{n}\n'.encode() for n in range(50)]
