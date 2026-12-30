@@ -18,8 +18,8 @@ build: configure
 test: build
 	$(RUN) ctest --preset $(PRESET)
 
-mount-test: image
-	$(RUN) python3 -m pytest -p no:cacheprovider tests/mount
+mount-test: build
+	$(RUN) env UFUSE_PRESET=$(PRESET) PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -p no:cacheprovider tests/mount
 
 shell: image
 	$(RUN) bash

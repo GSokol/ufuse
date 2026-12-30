@@ -4,6 +4,9 @@ The spike (`spike/main.cpp`) is one reader coroutine that reads `/dev/fuse` and 
 calls `fuse_session_process_buf`. Measured with userver 3.3 and libfuse 3.18.3 in the dev container, on Linux 7.3.10,
 Intel Core Ultra 9 185H (`powersave` governor).
 
+The spike and its scripts were removed once the core library replaced them; commit `1c3e4a2` has them, and the
+`spike/` paths below refer to that commit.
+
 ## Verdict
 
 The design holds: libfuse works with handlers that suspend and resume on other threads. The extra wakeups cost roughly
@@ -58,6 +61,20 @@ Spike with 2 workers against `hello_ll`, compared within each run:
 - `engine::io::Poller` is as fast as `FdPoller`. **Use `Poller`**: it is fully public, while `FdPoller` needs
   `GetEventThread()`, which userver marks as internal. `Poller` is one-shot, so it is re-armed before every wait.
 - Not measured: throughput and latency under concurrent load.
+
+### The core library
+
+The same script against `ufuse-hello`, p50 in microseconds, 2 runs:
+
+| Daemon | statx | open+read |
+| --- | --- | --- |
+| ufuse-hello, 2 workers | 15.8–16.0 | 32.7–32.8 |
+| spike Poller, 2 workers | 14.8–15.6 | 26.5–31.9 |
+| libfuse `hello_ll -s` | 9.1–9.2 | 7.8–8.0 |
+| libfuse `hello_ll` (multithreaded) | 5.4–9.3 | 16.1–17.2 |
+
+What the library adds to the spike (inode table, interrupt registration, error mapping) costs about 1 µs per
+`statx`. The open+read runs disagree, because the spike's own figure moved.
 
 ## Deadlines and task processors
 

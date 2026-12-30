@@ -18,7 +18,17 @@ userver_setup_environment()
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(FUSE3 REQUIRED IMPORTED_TARGET fuse3>=3.18)
 
-add_library(ufuse src/version.cpp)
+add_library(ufuse
+    src/channel.cpp
+    src/dir_page.cpp
+    src/dispatcher.cpp
+    src/file_system_base.cpp
+    src/inode_table.cpp
+    src/lowlevel_ops.cpp
+    src/reply.cpp
+    src/session.cpp
+    src/version.cpp
+)
 add_library(ufuse::ufuse ALIAS ufuse)
 target_include_directories(ufuse PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_compile_features(ufuse PUBLIC cxx_std_23)
@@ -28,11 +38,20 @@ target_link_libraries(ufuse PUBLIC userver::core PRIVATE PkgConfig::FUSE3)
 
 if(UFUSE_BUILD_TESTS)
     enable_testing()
-    add_executable(ufuse-unittest tests/unit/smoke_test.cpp)
+    add_executable(ufuse-unittest
+        tests/unit/dir_page_test.cpp
+        tests/unit/dispatcher_test.cpp
+        tests/unit/file_system_base_test.cpp
+        tests/unit/inode_table_test.cpp
+        tests/unit/reply_test.cpp
+        tests/unit/smoke_test.cpp
+    )
+    # The internal headers, to test what has no public interface.
+    target_include_directories(ufuse-unittest PRIVATE src)
     target_link_libraries(ufuse-unittest PRIVATE ufuse::ufuse userver::utest)
     add_google_tests(ufuse-unittest)
 endif()
 
 if(PROJECT_IS_TOP_LEVEL)
-    add_subdirectory(spike)
+    add_subdirectory(examples/hello)
 endif()

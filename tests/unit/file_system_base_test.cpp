@@ -1,0 +1,37 @@
+#include <ufuse/file_system_base.hpp>
+
+#include <cerrno>
+
+#include <userver/utest/utest.hpp>
+
+namespace {
+
+template <typename T>
+int Error(const ufuse::Result<T>& result) {
+    return result ? 0 : result.error().value;
+}
+
+}  // namespace
+
+TEST(FileSystemBase, DefaultsReportNotImplemented) {
+    ufuse::FileSystemBase fs;
+    const ufuse::Context context{};
+    const ufuse::Ino ino{2};
+    const ufuse::Fh fh{};
+    EXPECT_EQ(Error(fs.Lookup(context, ino, "x")), ENOSYS);
+    EXPECT_EQ(Error(fs.GetAttr(context, ino, std::nullopt)), ENOSYS);
+    EXPECT_EQ(Error(fs.ReadLink(context, ino)), ENOSYS);
+    EXPECT_EQ(Error(fs.Open(context, ino, 0)), ENOSYS);
+    EXPECT_EQ(Error(fs.Read(context, ino, fh, 0, 10)), ENOSYS);
+    EXPECT_EQ(Error(fs.OpenDir(context, ino)), ENOSYS);
+    EXPECT_EQ(Error(fs.ReadDir(context, ino, fh, 0, 10)), ENOSYS);
+}
+
+// The kernel does not remember ENOSYS for statfs, so failing it would break df for every filesystem without one.
+TEST(FileSystemBase, DefaultStatFsSucceeds) {
+    ufuse::FileSystemBase fs;
+    const auto stats = fs.StatFs(ufuse::Context{}, ufuse::kRootIno);
+    ASSERT_TRUE(stats);
+    EXPECT_EQ(stats->f_bsize, 512U);
+    EXPECT_EQ(stats->f_namemax, 255U);
+}
