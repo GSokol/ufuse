@@ -32,3 +32,7 @@ if(UFUSE_BUILD_TESTS)
     target_link_libraries(ufuse-unittest PRIVATE ufuse::ufuse userver::utest)
     add_google_tests(ufuse-unittest)
 endif()
+
+if(PROJECT_IS_TOP_LEVEL)
+    add_subdirectory(spike)
+endif()
