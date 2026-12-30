@@ -1,0 +1,25 @@
+services:
+  dev:
+    build:
+      context: docker
+      args:
+        UID: ${UID:-1000}
+        GID: ${GID:-1000}
+    image: ufuse-dev
+    # The default bridge: the embedded DNS of per-project networks cannot reach a host's loopback resolver.
+    network_mode: bridge
+    volumes:
+      - .:/workspace
+      - build:/home/dev/build
+      - cache:/home/dev/.cache
+    # Needed to mount FUSE filesystems inside the container.
+    devices:
+      - /dev/fuse
+    cap_add:
+      - SYS_ADMIN
+    security_opt:
+      - apparmor:unconfined
+
+volumes:
+  build:
+  cache:

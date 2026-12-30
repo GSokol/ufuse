@@ -1,0 +1,13 @@
+# ThreadSanitizer suppressions, applied by the tsan test preset.
+
+# From userver v3.3, cmake/tsan.suppressions.txt.
+race:libev/ev.c
+race:moodycamel/concurrentqueue.h
+race:boost/context/fiber_ucontext.hpp
+race:core/src/engine/coro/stack_usage_monitor.cpp
+race:core/src/engine/impl/detached_tasks_sync_block.cpp
+
+# A non-coroutine thread waiting for a task (RunStandalone, and so every UTEST) puts an awaiter on its stack, which a
+# worker thread then notifies. Presumably a false positive: the hand-off goes through userver's double-width atomics,
+# which TSan does not observe.
+race:engine::TaskBase::BlockingWait
