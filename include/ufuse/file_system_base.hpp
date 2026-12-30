@@ -77,6 +77,14 @@ public:
         std::string_view new_name,
         unsigned flags
     );
+
+protected:
+    // Protected, so that a filesystem cannot be copied or moved through this class, which would slice it.
+    FileSystemBase() = default;
+    FileSystemBase(const FileSystemBase&) = default;
+    FileSystemBase& operator=(const FileSystemBase&) = default;
+    FileSystemBase(FileSystemBase&&) = default;
+    FileSystemBase& operator=(FileSystemBase&&) = default;
 };
 
 }  // namespace ufuse

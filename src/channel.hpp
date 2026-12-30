@@ -37,6 +37,9 @@ public:
     explicit Channel(fuse_session* session);
     ~Channel();
 
+    Channel(const Channel&) = delete;
+    Channel& operator=(const Channel&) = delete;
+
     /// The next request. Suspends only when the kernel has none. Empty when the filesystem was unmounted or the
     /// current task is cancelled.
     std::optional<RequestBuffer> Receive();

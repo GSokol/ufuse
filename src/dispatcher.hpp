@@ -31,6 +31,9 @@ public:
     Dispatcher(DispatcherConfig config, Handler process, Rejecter reject);
     ~Dispatcher();
 
+    Dispatcher(const Dispatcher&) = delete;
+    Dispatcher& operator=(const Dispatcher&) = delete;
+
     /// INIT, INTERRUPT and FORGETs are processed at once, on the caller. Others start a task or are queued.
     void Submit(RequestBuffer request);
 
